@@ -213,6 +213,9 @@ struct HeaderBar: View {
                 if ClaudeDesktop.installed, model.provider == .claude {
                     Toggle(L("同步 Claude 桌面端", "Sync Claude Desktop"), isOn: $model.syncDesktop)
                 }
+                if AntigravityDesktop.installed, model.provider == .antigravity {
+                    Toggle(L("同步 Antigravity 桌面端", "Sync Antigravity Desktop"), isOn: $model.syncAgyDesktop)
+                }
                 Picker(L("刷新频率", "Refresh interval"), selection: $model.refreshInterval) {
                     Text(L("1 分钟", "1 min")).tag(60)
                     Text(L("2 分钟", "2 min")).tag(120)
@@ -299,7 +302,7 @@ struct AccountCard: View {
                     HStack(spacing: 6) {
                         Text(acc.name).font(.system(size: 14, weight: .semibold)).lineLimit(1)
                         PlanPill(text: acc.planLabel)
-                        if acc.provider == .claude, acc.api == nil { DesktopChip(mark: model.desktopMark(acc)) }
+                        if (acc.provider == .claude || acc.provider == .antigravity), acc.api == nil { DesktopChip(mark: model.desktopMark(acc)) }
                     }
                     MaskedEmail(email: acc.email, reveal: hover).font(.system(size: 11)).foregroundStyle(Theme.text2)
                 }
@@ -365,8 +368,12 @@ struct AccountCard: View {
             apiBody(api)
         } else if let u = usage {
             VStack(spacing: 8) {
-                if let m = u.session { MeterLine(title: L("5 小时", "5-hour"), meter: m, reveal: hover) }
-                if let m = u.weekly { MeterLine(title: L("每周", "Weekly"), meter: m, reveal: hover) }
+                if let m = u.session {
+                    MeterLine(title: acc.provider == .antigravity ? "Gemini" : L("5 小时", "5-hour"), meter: m, reveal: hover)
+                }
+                if let m = u.weekly {
+                    MeterLine(title: acc.provider == .antigravity ? L("Claude / 其他", "Claude / Other") : L("每周", "Weekly"), meter: m, reveal: hover)
+                }
                 if let m = u.opus { MeterLine(title: "Opus", meter: m, reveal: hover) }
                 if let m = u.sonnet { MeterLine(title: "Sonnet", meter: m, reveal: hover) }
                 if let fc = model.forecastLine(acc) {
@@ -469,17 +476,19 @@ struct AccountMenu: View {
         } else {
             Button(L("刷新额度", "Refresh quota")) { model.refreshManually() }
         }
-        if acc.provider == .claude, acc.api == nil, ClaudeDesktop.installed {
+        if acc.api == nil,
+           (acc.provider == .claude && ClaudeDesktop.installed) || (acc.provider == .antigravity && AntigravityDesktop.installed) {
+            let appName = acc.provider == .antigravity ? "Antigravity" : "Claude"
             Divider()
             switch model.desktopMark(acc) {
             case .active:
-                Button(L("解除桌面端绑定", "Unbind Claude Desktop")) { model.unbindDesktop(acc) }
+                Button(L("解除桌面端绑定", "Unbind \(appName) Desktop")) { model.unbindDesktop(acc) }
             case .saved:
-                Button(L("切换桌面端到此账号", "Switch Claude Desktop to this account")) { Task { await model.switchDesktop(acc) } }
-                Button(L("解除桌面端绑定", "Unbind Claude Desktop")) { model.unbindDesktop(acc) }
+                Button(L("切换桌面端到此账号", "Switch \(appName) Desktop to this account")) { Task { await model.switchDesktop(acc) } }
+                Button(L("解除桌面端绑定", "Unbind \(appName) Desktop")) { model.unbindDesktop(acc) }
             case .none:
-                Button(L("把当前桌面端登录绑定到此账号", "Bind current Claude Desktop login to this account")) { model.bindDesktop(acc) }
-                Button(L("为此账号新登录桌面端…", "Log in to Claude Desktop as this account…")) { model.loginDesktopFresh(acc) }
+                Button(L("把当前桌面端登录绑定到此账号", "Bind current \(appName) Desktop login to this account")) { model.bindDesktop(acc) }
+                Button(L("为此账号新登录桌面端…", "Log in to \(appName) Desktop as this account…")) { model.loginDesktopFresh(acc) }
             }
         }
         Divider()
@@ -516,8 +525,10 @@ struct AddBar: View {
         // 两个按钮并排，文案缩短
         HStack(spacing: 8) {
             button("plus", L("登录另一个账号", "Add account")) { model.beginLogin() }
-            button("server.rack", L("自定义 API", "Custom API")) { model.beginAddAPI() }
-                .help(L("添加自定义 API / 中转站", "Add custom API / relay"))
+            if model.provider != .antigravity {
+                button("server.rack", L("自定义 API", "Custom API")) { model.beginAddAPI() }
+                    .help(L("添加自定义 API / 中转站", "Add custom API / relay"))
+            }
         }
     }
 
@@ -814,9 +825,20 @@ struct EmptyState: View {
         VStack(spacing: 8) {
             Image(systemName: "person.2.slash").font(.system(size: 26)).foregroundStyle(Theme.text3)
             Text(L("还没有账号", "No accounts yet")).font(.system(size: 13, weight: .semibold))
-            Text(provider == .claude ? L("先在 Claude Code 里登录，这里会自动识别并提示添加", "Log in with Claude Code first; it will be detected here and offered for adding") : L("先登录 Codex（ChatGPT 账号），这里会自动识别；也可以直接点下面的按钮登录", "Log in to Codex (ChatGPT account) first and it will be detected here, or use the button below to log in")).font(.system(size: 11.5)).foregroundStyle(Theme.text2)
+            Text(emptyHint).font(.system(size: 11.5)).foregroundStyle(Theme.text2)
         }
         .frame(maxWidth: .infinity).padding(.vertical, 26)
+    }
+
+    private var emptyHint: String {
+        switch provider {
+        case .claude:
+            return L("先在 Claude Code 里登录，这里会自动识别并提示添加", "Log in with Claude Code first; it will be detected here and offered for adding")
+        case .codex:
+            return L("先登录 Codex（ChatGPT 账号），这里会自动识别；也可以直接点下面的按钮登录", "Log in to Codex (ChatGPT account) first and it will be detected here, or use the button below to log in")
+        case .antigravity:
+            return L("先在 Antigravity 客户端或 agy CLI 里登录，这里会自动识别并提示添加；也可以点下面按钮登录新账号", "Log in with Antigravity Desktop or agy CLI first; it will be detected here and offered for adding")
+        }
     }
 }
 

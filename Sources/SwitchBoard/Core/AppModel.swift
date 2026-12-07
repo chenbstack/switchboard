@@ -100,6 +100,7 @@ final class AppModel: ObservableObject {
     @Published var loginNote: String?
     @Published var loginSame = false
     @Published var liveCodex: LiveIdentity? { didSet { recordTimeline(.codex, liveCodex) } }
+    @Published var liveAntigravity: LiveIdentity? { didSet { recordTimeline(.antigravity, liveAntigravity) } }
     @Published var codexKeyring = false
     @Published var provider: Provider = Provider(rawValue: UserDefaults.standard.string(forKey: "provider") ?? "") ?? .claude {
         didSet {
@@ -111,9 +112,14 @@ final class AppModel: ObservableObject {
     }
     @Published var desktopOwner: String?
     @Published var desktopSaved: Set<String> = []
+    @Published var agyDesktopOwner: String?
+    @Published var agyDesktopSaved: Set<String> = []
     @Published var desktopBusy = false
     @Published var syncDesktop: Bool = UserDefaults.standard.object(forKey: "syncDesktop") as? Bool ?? true {
         didSet { UserDefaults.standard.set(syncDesktop, forKey: "syncDesktop") }
+    }
+    @Published var syncAgyDesktop: Bool = UserDefaults.standard.object(forKey: "syncAgyDesktop") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(syncAgyDesktop, forKey: "syncAgyDesktop") }
     }
 
     var onChange: (() -> Void)?
@@ -129,7 +135,13 @@ final class AppModel: ObservableObject {
 
     // MARK: 派生状态
 
-    func liveFor(_ p: Provider) -> LiveIdentity? { p == .claude ? live : liveCodex }
+    func liveFor(_ p: Provider) -> LiveIdentity? {
+        switch p {
+        case .claude: return live
+        case .codex: return liveCodex
+        case .antigravity: return liveAntigravity
+        }
+    }
     var currentLive: LiveIdentity? { liveFor(provider) }
     func isActive(_ a: Account) -> Bool {
         if a.api != nil { return (a.provider == .codex ? codexAPIActive : apiActive) == a.id }
@@ -175,7 +187,16 @@ final class AppModel: ObservableObject {
         liveCodex = LiveIdentity(uuid: "cx-main", email: "chen@openai-demo.com", plan: "Plus")
         usage["main"] = u(72, 190, 55, 96)
         usage["team"] = u(35, 80, 18, 40)
+        func agy(_ n: String, _ e: String, _ plan: String) -> Account {
+            Account(id: "agy-" + n, name: n, email: e, uuid: "agy-" + n, plan: plan, oauth: .null, addedAt: Date().addingTimeInterval(Double(n.count)), provider: .antigravity)
+        }
+        accounts += [agy("google-pro", "chen@gmail.com", "Ultra"), agy("backup", "chen.dev@gmail.com", "Pro")]
+        liveAntigravity = LiveIdentity(uuid: "agy-google-pro", email: "chen@gmail.com", plan: "Ultra")
+        usage["agy-google-pro"] = u(82, 210, 48, 210)
+        usage["agy-backup"] = u(100, 300, 95, 300)
+        agyDesktopOwner = "agy-google-pro"; agyDesktopSaved = ["agy-backup"]
         if CommandLine.arguments.contains("--codex") { provider = .codex }
+        if CommandLine.arguments.contains("--antigravity") { provider = .antigravity }
         accounts.append(Account(id: "relay-a", name: "relay-a", email: "api.relay-demo.com", uuid: "api-relay-a", plan: "API", oauth: .null,
                                 addedAt: now.addingTimeInterval(9), api: APIConfig(baseURL: "https://api.relay-demo.com", opus: "claude-opus-relay", sonnet: "claude-sonnet-relay")))
         accounts.append(Account(id: "relay-cx", name: "relay-cx", email: "api.relay-demo.com", uuid: "api-relay-cx", plan: "API", oauth: .null,
@@ -222,6 +243,7 @@ final class AppModel: ObservableObject {
         timeline = AccountTimeline.load()
         live = ClaudeLive.identity()
         liveCodex = CodexLive.identity()
+        liveAntigravity = AntigravityLive.readFileCredential().flatMap(AntigravityLive.identity(of:))
         scanTokens()   // 要在读到当前账号、记入时间线之后
         Theme.current = provider
         reloadDesktop()
@@ -279,6 +301,13 @@ final class AppModel: ObservableObject {
         if demo { return }   // 演示数据不被真实登录状态覆盖
         live = ClaudeLive.identity()
         liveCodex = CodexLive.identity()
+        if let f = AntigravityLive.readFileCredential().flatMap(AntigravityLive.identity(of:)) {
+            liveAntigravity = f
+        }
+        Task {
+            let agy = await AntigravityLive.identity()
+            if liveAntigravity != agy { liveAntigravity = agy; onChange?() }
+        }
         apiActive = ClaudeLive.activeAPIID()
         codexAPIActive = CodexConfig.activeAPIID()
         onChange?()
@@ -311,6 +340,8 @@ final class AppModel: ObservableObject {
         }
         accounts = await AccountStore.syncLive(into: accounts)
         accounts = await AccountStore.syncLiveCodex(into: accounts)
+        accounts = await AccountStore.syncLiveAntigravity(into: accounts)
+        liveAntigravity = await AntigravityLive.identity()
         reloadLive()
         codexKeyring = await CodexLive.usesKeyringOnly()
         let targets = accounts
@@ -326,7 +357,12 @@ final class AppModel: ObservableObject {
                 continue
             }
             let active = activeIDs.contains(a.id)
-            let out = a.provider == .codex ? await CodexService.load(a, isActive: active) : await UsageService.load(a, isActive: active)
+            let out: UsageOutcome
+            switch a.provider {
+            case .claude: out = await UsageService.load(a, isActive: active)
+            case .codex: out = await CodexService.load(a, isActive: active)
+            case .antigravity: out = await AntigravityService.load(a, isActive: active)
+            }
             switch out {
             case .ok(let u): usage[a.id] = u; status[a.id] = nil
             case .needsLogin: status[a.id] = .needsLogin
@@ -370,15 +406,26 @@ final class AppModel: ObservableObject {
                     accounts = acc.provider == .codex ? try await AccountStore.switchToCodexAPI(acc, accounts: accounts)
                                                       : try await AccountStore.switchToAPI(acc, accounts: accounts)
                 } else {
-                    accounts = acc.provider == .codex ? try await AccountStore.switchToCodex(acc, accounts: accounts)
-                                                      : try await AccountStore.switchTo(acc, accounts: accounts)
+                    switch acc.provider {
+                    case .claude: accounts = try await AccountStore.switchTo(acc, accounts: accounts)
+                    case .codex: accounts = try await AccountStore.switchToCodex(acc, accounts: accounts)
+                    case .antigravity: accounts = try await AccountStore.switchToAntigravity(acc, accounts: accounts)
+                    }
                 }
+                liveAntigravity = await AntigravityLive.identity()
                 reloadLive()
                 let wasAPI = acc.api != nil
-                var note = acc.provider == .codex ? L("新会话立即生效，已打开的 Codex 需重启", "Effective for new sessions; restart any open Codex") : L("新会话立即生效，IDE 需重启", "Effective for new sessions; restart your IDE")
+                var note: String
+                switch acc.provider {
+                case .claude: note = L("新会话立即生效，IDE 需重启", "Effective for new sessions; restart your IDE")
+                case .codex: note = L("新会话立即生效，已打开的 Codex 需重启", "Effective for new sessions; restart any open Codex")
+                case .antigravity: note = L("新会话立即生效，已打开的 agy 需重启", "Effective for new sessions; restart any open agy")
+                }
                 if wasAPI, acc.provider == .claude { note = L("新会话立即生效，IDE 需重启（Claude 桌面端不受影响）", "Effective for new sessions; restart your IDE (Claude Desktop is unaffected)") }
                 else if acc.provider == .claude, syncDesktop, ClaudeDesktop.installed, desktopSaved.contains(acc.id) || desktopOwner == acc.id {
                     if desktopOwner != acc.id { note = await switchDesktop(acc, quiet: true) ? L("桌面端已同步，", "Desktop synced. ") + note : note }
+                } else if acc.provider == .antigravity, syncAgyDesktop, AntigravityDesktop.installed, agyDesktopSaved.contains(acc.id) || agyDesktopOwner == acc.id {
+                    if agyDesktopOwner != acc.id { note = await switchDesktop(acc, quiet: true) ? L("桌面端已同步，", "Desktop synced. ") + note : note }
                 }
                 if let auto { notifyAutoSwitch(auto, to: acc.name) }
                 else { say(L("已切换到 \(acc.name) · \(note)", "Switched to \(acc.name) · \(note)")) }
@@ -450,8 +497,14 @@ final class AppModel: ObservableObject {
             do {
                 switch route {
                 case .save:
-                    let acc = provider == .codex ? try await AccountStore.addCurrentCodex(name: draftName, existing: accounts)
-                                                 : try await AccountStore.addCurrent(name: draftName, existing: accounts)
+                    let acc: Account
+                    switch provider {
+                    case .claude: acc = try await AccountStore.addCurrent(name: draftName, existing: accounts)
+                    case .codex: acc = try await AccountStore.addCurrentCodex(name: draftName, existing: accounts)
+                    case .antigravity:
+                        acc = try await AccountStore.addCurrentAntigravity(name: draftName, existing: accounts)
+                        reloadDesktop()
+                    }
                     accounts.append(acc)
                     say(L("已添加账号 \(acc.name)", "Added account \(acc.name)"))
                 case .addAPI, .editAPI:
@@ -485,7 +538,9 @@ final class AppModel: ObservableObject {
     /// expect != nil：为已有账号重新登录。
     /// 在独立配置目录 + 伪终端里运行 `claude auth login`，完成后把新凭证存成账号；全程不改动当前 Claude 登录。
     func beginLogin(expect: Account? = nil) {
-        if (expect?.provider ?? provider) == .codex { beginCodexLogin(expect: expect); return }
+        let p = expect?.provider ?? provider
+        if p == .codex { beginCodexLogin(expect: expect); return }
+        if p == .antigravity { beginAntigravityLogin(expect: expect); return }
         route = .waitingLogin
         loginURL = nil
         loginNote = nil
@@ -599,6 +654,7 @@ final class AppModel: ObservableObject {
                 accounts = try await AccountStore.remove(acc, from: accounts)
                 apiOK.remove(acc.id)
                 if acc.provider == .claude { ClaudeDesktop.forget(acc.id); reloadDesktop() }
+                if acc.provider == .antigravity { AntigravityDesktop.forget(acc.id); reloadDesktop() }
                 usage[acc.id] = nil
                 status[acc.id] = nil
                 onChange?()

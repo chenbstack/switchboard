@@ -1,10 +1,22 @@
 import Foundation
 
 enum Provider: String, Codable, CaseIterable, Identifiable {
-    case claude, codex
+    case claude, codex, antigravity
     var id: String { rawValue }
-    var title: String { self == .claude ? "Claude" : "Codex" }
-    var symbol: String { self == .claude ? "sparkle" : "chevron.left.forwardslash.chevron.right" }
+    var title: String {
+        switch self {
+        case .claude: return "Claude"
+        case .codex: return "Codex"
+        case .antigravity: return "Antigravity"
+        }
+    }
+    var symbol: String {
+        switch self {
+        case .claude: return "sparkle"
+        case .codex: return "chevron.left.forwardslash.chevron.right"
+        case .antigravity: return "atom"
+        }
+    }
 }
 
 /// Codex 模型映射的一条：name = 在 Codex 里显示的名字，target = 中转站实际的模型（请求里发的名字）
@@ -77,9 +89,9 @@ struct Account: Identifiable, Codable, Equatable {
         api = try c.decodeIfPresent(APIConfig.self, forKey: .api)
     }
 
-    /// 展示用订阅类型：Pro / Max 5x / Max 20x / Team / Enterprise
+    /// 展示用订阅类型：Pro / Max 5x / Max 20x / Team / Enterprise / Ultra
     var planLabel: String {
-        if provider == .codex { return plan }
+        if provider != .claude { return plan }
         let tier = (oauth["organizationRateLimitTier"]?.string ?? oauth["userRateLimitTier"]?.string ?? "").lowercased()
         if plan == "Max" {
             if tier.contains("20x") { return "Max 20x" }

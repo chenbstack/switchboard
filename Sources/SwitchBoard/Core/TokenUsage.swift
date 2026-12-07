@@ -137,23 +137,36 @@ enum TokenScanner {
         var live = Set<String>()
         if stats.since == 0 { stats.since = now.addingTimeInterval(-initialDays * 86400).timeIntervalSince1970 }
         let firstCutoff = Date(timeIntervalSince1970: stats.since)
+        func processFile(_ url: URL, provider: Provider) {
+            let v = try? url.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey])
+            guard let mt = v?.contentModificationDate, mt >= cutoff, let size = v?.fileSize else { return }
+            var st = stats.files[url.path] ?? TokenStats.FileState()
+            // 没扫过的文件：只处理起点之后还有改动的（旧文件直接忽略，不读）
+            if stats.files[url.path] == nil && mt < firstCutoff {
+                if mt >= now.addingTimeInterval(-initialDays * 86400) { needsBackfill = true }
+                return
+            }
+            live.insert(url.path)
+            if size < st.offset { st = TokenStats.FileState() }   // 文件被截断/重写
+            guard size > st.offset else { return }
+            autoreleasepool { scanFile(url, provider: provider, state: &st, stats: &stats) }
+            stats.files[url.path] = st
+        }
         for (root, provider) in [(home.appendingPathComponent(".claude/projects"), Provider.claude),
                                  (home.appendingPathComponent(".codex/sessions"), Provider.codex)] {
             guard let en = fm.enumerator(at: root, includingPropertiesForKeys: [.contentModificationDateKey, .fileSizeKey], options: [.skipsHiddenFiles]) else { continue }
             for case let url as URL in en where url.pathExtension == "jsonl" {
-                let v = try? url.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey])
-                guard let mt = v?.contentModificationDate, mt >= cutoff, let size = v?.fileSize else { continue }
-                var st = stats.files[url.path] ?? TokenStats.FileState()
-                // 没扫过的文件：只处理起点之后还有改动的（旧文件直接忽略，不读）
-                if stats.files[url.path] == nil && mt < firstCutoff {
-                    if mt >= now.addingTimeInterval(-initialDays * 86400) { needsBackfill = true }
-                    continue
+                processFile(url, provider: provider)
+            }
+        }
+        // Antigravity 会话日志位于 ~/.gemini/antigravity/brain/<id>/.system_generated/logs/transcript.jsonl
+        let agyBrain = home.appendingPathComponent(".gemini/antigravity/brain")
+        if let convs = try? fm.contentsOfDirectory(at: agyBrain, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) {
+            for conv in convs {
+                let logURL = conv.appendingPathComponent(".system_generated/logs/transcript.jsonl")
+                if fm.fileExists(atPath: logURL.path) {
+                    processFile(logURL, provider: .antigravity)
                 }
-                live.insert(url.path)
-                if size < st.offset { st = TokenStats.FileState() }   // 文件被截断/重写
-                guard size > st.offset else { continue }
-                autoreleasepool { scanFile(url, provider: provider, state: &st, stats: &stats) }
-                stats.files[url.path] = st
             }
         }
         // 清理：不再存在/过期文件的状态，过期的小时桶
@@ -178,7 +191,11 @@ enum TokenScanner {
                 let line = UnsafeBufferPointer(rebasing: buf[pos..<end])
                 pos = end + 1
                 if line.isEmpty { continue }
-                if provider == .claude { claudeLine(line, &st, &stats) } else { codexLine(line, &st, &stats) }
+                switch provider {
+                case .claude: claudeLine(line, &st, &stats)
+                case .codex: codexLine(line, &st, &stats)
+                case .antigravity: antigravityLine(line, &st, &stats)
+                }
             }
             st.offset = pos
         }
@@ -204,7 +221,16 @@ enum TokenScanner {
         return f
     }()
 
-    private static func ts(_ s: String?) -> Double? { s.flatMap { iso.date(from: $0) }?.timeIntervalSince1970 }
+    private static let isoPlain: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime]
+        return f
+    }()
+
+    private static func ts(_ s: String?) -> Double? {
+        guard let s else { return nil }
+        return (iso.date(from: s) ?? isoPlain.date(from: s))?.timeIntervalSince1970
+    }
 
     private static func add(_ stats: inout TokenStats, _ provider: Provider, _ account: String, _ model: String, _ t: Double, _ b: TokenBucket) {
         if t < stats.since { return }
@@ -273,6 +299,21 @@ enum TokenScanner {
         var b = TokenBucket(input: max(0, inp - cached), output: max(0, out - rea), cacheRead: cached, cacheWrite: cw, reasoning: rea, messages: 1)
         guard b.total > 0 else { return }
         add(&stats, .codex, timeline.account(.codex, at: t) ?? "-", st.model ?? "codex", t, b)
+    }
+
+    // MARK: Antigravity
+
+    private static func antigravityLine(_ line: UnsafeBufferPointer<UInt8>, _ st: inout TokenStats.FileState, _ stats: inout TokenStats) {
+        guard contains(line, "\"PLANNER_RESPONSE\""), contains(line, "\"input_tokens\"") else { return }
+        guard let o = obj(line), o["type"] as? String == "PLANNER_RESPONSE",
+              let t = ts(o["created_at"] as? String) else { return }
+        let inp = o["input_tokens"] as? Int ?? 0
+        let out = o["output_tokens"] as? Int ?? 0
+        let cr = o["cache_read_tokens"] as? Int ?? 0
+        guard inp + out + cr > 0 else { return }
+        let model = (o["model"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "gemini"
+        let b = TokenBucket(input: inp, output: out, cacheRead: cr, cacheWrite: 0, reasoning: 0, messages: 1)
+        add(&stats, .antigravity, timeline.account(.antigravity, at: t) ?? "-", model, t, b)
     }
 
     private static func obj(_ line: UnsafeBufferPointer<UInt8>) -> [String: Any]? {

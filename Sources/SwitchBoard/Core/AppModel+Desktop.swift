@@ -4,10 +4,16 @@ extension AppModel {
     func reloadDesktop() {
         desktopOwner = ClaudeDesktop.loadState().owner
         desktopSaved = ClaudeDesktop.savedIDs()
+        agyDesktopOwner = AntigravityDesktop.loadState().owner
+        agyDesktopSaved = AntigravityDesktop.savedIDs()
     }
 
     /// 桌面端状态：使用中 / 已保存 / 无
     func desktopMark(_ acc: Account) -> DesktopMark {
+        if acc.provider == .antigravity {
+            if agyDesktopOwner == acc.id { return .active }
+            return agyDesktopSaved.contains(acc.id) ? .saved : .none
+        }
         if desktopOwner == acc.id { return .active }
         return desktopSaved.contains(acc.id) ? .saved : .none
     }
@@ -18,45 +24,65 @@ extension AppModel {
         guard !desktopBusy else { return false }
         desktopBusy = true
         defer { desktopBusy = false }
+        let appName = acc.provider == .antigravity ? "Antigravity" : "Claude"
         do {
-            try await ClaudeDesktop.switchOwner(to: acc.id, forceLaunch: forceLaunch)
+            if acc.provider == .antigravity {
+                try await AntigravityDesktop.switchOwner(to: acc.id, forceLaunch: forceLaunch)
+            } else {
+                try await ClaudeDesktop.switchOwner(to: acc.id, forceLaunch: forceLaunch)
+            }
             reloadDesktop()
-            if !quiet { say(L("Claude 桌面端已切换到 \(acc.name)", "Claude Desktop switched to \(acc.name)")) }
+            if !quiet { say(L("\(appName) 桌面端已切换到 \(acc.name)", "\(appName) Desktop switched to \(acc.name)")) }
             return true
         } catch {
             reloadDesktop()
-            say(L("桌面端切换失败：\(error.localizedDescription)", "Failed to switch Claude Desktop: \(error.localizedDescription)"))
+            say(L("桌面端切换失败：\(error.localizedDescription)", "Failed to switch \(appName) Desktop: \(error.localizedDescription)"))
             return false
         }
     }
 
     /// 把桌面端当前的登录认领给该账号
     func bindDesktop(_ acc: Account) {
+        let appName = acc.provider == .antigravity ? "Antigravity" : "Claude"
         do {
-            try ClaudeDesktop.bindCurrent(to: acc.id)
+            if acc.provider == .antigravity {
+                try AntigravityDesktop.bindCurrent(to: acc.id)
+            } else {
+                try ClaudeDesktop.bindCurrent(to: acc.id)
+            }
             reloadDesktop()
-            say(L("已把 Claude 桌面端当前登录绑定到 \(acc.name)", "Bound the current Claude Desktop login to \(acc.name)"))
+            say(L("已把 \(appName) 桌面端当前登录绑定到 \(acc.name)", "Bound the current \(appName) Desktop login to \(acc.name)"))
         } catch { say(L("绑定失败：\(error.localizedDescription)", "Binding failed: \(error.localizedDescription)")) }
     }
 
     /// 为没有快照的账号新登录桌面端：把现有桌面端数据收起来，打开一个全新的登录界面
     func loginDesktopFresh(_ acc: Account) {
+        let appName = acc.provider == .antigravity ? "Antigravity" : "Claude"
         Task {
             guard !desktopBusy else { return }
             desktopBusy = true
             defer { desktopBusy = false }
             do {
-                try await ClaudeDesktop.switchOwner(to: acc.id, forceLaunch: true)
+                if acc.provider == .antigravity {
+                    try await AntigravityDesktop.switchOwner(to: acc.id, forceLaunch: true)
+                } else {
+                    try await ClaudeDesktop.switchOwner(to: acc.id, forceLaunch: true)
+                }
                 reloadDesktop()
-                say(L("请在 Claude 桌面端登录 \(acc.email.isEmpty ? acc.name : acc.email)，登录后会自动归到该账号", "Log in to Claude Desktop as \(acc.email.isEmpty ? acc.name : acc.email); it will be linked to this account automatically"))
-            } catch { reloadDesktop(); say(L("桌面端操作失败：\(error.localizedDescription)", "Claude Desktop operation failed: \(error.localizedDescription)")) }
+                say(L("请在 \(appName) 桌面端登录 \(acc.email.isEmpty ? acc.name : acc.email)，登录后会自动归到该账号", "Log in to \(appName) Desktop as \(acc.email.isEmpty ? acc.name : acc.email); it will be linked to this account automatically"))
+            } catch { reloadDesktop(); say(L("桌面端操作失败：\(error.localizedDescription)", "\(appName) Desktop operation failed: \(error.localizedDescription)")) }
         }
     }
 
     func unbindDesktop(_ acc: Account) {
-        ClaudeDesktop.forget(acc.id)
+        let appName = acc.provider == .antigravity ? "Antigravity" : "Claude"
+        if acc.provider == .antigravity {
+            AntigravityDesktop.forget(acc.id)
+        } else {
+            ClaudeDesktop.forget(acc.id)
+        }
         reloadDesktop()
-        say(L("已解除 \(acc.name) 的桌面端绑定", "Unbound Claude Desktop from \(acc.name)"))
+        say(L("已解除 \(acc.name) 的桌面端绑定", "Unbound \(appName) Desktop from \(acc.name)"))
     }
 }
 

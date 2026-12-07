@@ -17,13 +17,21 @@ func L(_ zh: String, _ en: String) -> String { Lang.isZh ? zh : en }
 
 enum Theme {
     static let panelWidth: CGFloat = 380
-    /// 当前展示的 provider，主题色随它变化（Claude 橙 / Codex 紫）
+    /// 当前展示的 provider，主题色随它变化（Claude 橙 / Codex 紫 / Antigravity 蓝）
     nonisolated(unsafe) static var current: Provider = .claude
     static var accent: Color {
-        current == .claude ? Color(red: 0.98, green: 0.45, blue: 0.27) : Color(red: 0.58, green: 0.47, blue: 1.00)
+        switch current {
+        case .claude: return Color(red: 0.98, green: 0.45, blue: 0.27)
+        case .codex: return Color(red: 0.58, green: 0.47, blue: 1.00)
+        case .antigravity: return Color(red: 0.24, green: 0.72, blue: 1.00)
+        }
     }
     static var accentDeep: Color {
-        current == .claude ? Color(red: 0.78, green: 0.33, blue: 0.30) : Color(red: 0.34, green: 0.36, blue: 0.92)
+        switch current {
+        case .claude: return Color(red: 0.78, green: 0.33, blue: 0.30)
+        case .codex: return Color(red: 0.34, green: 0.36, blue: 0.92)
+        case .antigravity: return Color(red: 0.15, green: 0.45, blue: 0.95)
+        }
     }
     // 明确的文字色（系统 .secondary/.tertiary 在磨砂背景上会再被压暗）
     static let text1 = Color.white.opacity(0.96)

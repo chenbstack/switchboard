@@ -47,6 +47,8 @@ extension AppModel {
             put(.claude, "claude-sonnet-5-5", h, 800, 25_000, 2_600_000, 160_000)
             if h % 4 == 0 { put(.claude, "claude-haiku-5-5", h, 400, 9_000, 600_000, 40_000) }
             put(.codex, "gpt-5.5", h, 90_000, 14_000, 1_900_000, 0, 6_000)
+            put(.antigravity, "gemini-3.1-pro", h, 65_000, 11_000, 1_400_000, 0)
+            if h % 2 == 0 { put(.antigravity, "gemini-3.1-flash", h, 28_000, 6_000, 420_000, 0) }
         }
         tokenStats = s
     }
