@@ -6,9 +6,21 @@ struct UpdateInfo: Equatable {
     let url: URL
 }
 
+enum UpdateCheckResult {
+    case available(UpdateInfo)
+    case upToDate
+    case failed(String)
+}
+
 /// 通过 GitHub Releases 检查并安装更新：下载 zip → 解压 → 退出后由脚本替换 .app 并重新打开
 enum Updater {
     static let repo = "chenbstack/switchboard"
+    private static let session: URLSession = {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+        cfg.urlCache = nil
+        return URLSession(configuration: cfg)
+    }()
 
     static var currentVersion: String {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
@@ -24,19 +36,48 @@ enum Updater {
     }
 
     static func check() async -> UpdateInfo? {
-        guard let api = URL(string: "https://api.github.com/repos/\(repo)/releases/latest") else { return nil }
-        var req = URLRequest(url: api, timeoutInterval: 15)
+        if case .available(let info) = await checkDetailed() { return info }
+        return nil
+    }
+
+    static func checkDetailed() async -> UpdateCheckResult {
+        guard let api = URL(string: "https://api.github.com/repos/\(repo)/releases/latest") else {
+            return .failed(L("更新地址无效", "Invalid update URL"))
+        }
+        var req = URLRequest(url: api, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: 15)
         req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
-        guard let (data, resp) = try? await URLSession.shared.data(for: req),
-              (resp as? HTTPURLResponse)?.statusCode == 200,
-              let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+        req.setValue("SwitchBoard/\(currentVersion)", forHTTPHeaderField: "User-Agent")
+        req.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
+        req.setValue("no-cache", forHTTPHeaderField: "Pragma")
+
+        let data: Data
+        let resp: URLResponse
+        do {
+            (data, resp) = try await session.data(for: req)
+        } catch {
+            return .failed(L("网络异常：\(error.localizedDescription)", "Network error: \(error.localizedDescription)"))
+        }
+        guard let http = resp as? HTTPURLResponse else {
+            return .failed(L("无法读取服务器响应", "Invalid server response"))
+        }
+        if http.statusCode == 403 {
+            return .failed(L("GitHub API 限流（403），请稍后再试", "GitHub API rate limited (403); please try again later"))
+        }
+        guard http.statusCode == 200 else {
+            return .failed(L("检查更新失败（HTTP \(http.statusCode)）", "Update check failed (HTTP \(http.statusCode))"))
+        }
+        guard let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               let tag = json["tag_name"] as? String,
-              let assets = json["assets"] as? [[String: Any]] else { return nil }
+              let assets = json["assets"] as? [[String: Any]] else {
+            return .failed(L("无法解析更新信息", "Could not parse release metadata"))
+        }
         let version = tag.hasPrefix("v") ? String(tag.dropFirst()) : tag
-        guard newer(version, than: currentVersion),
-              let zip = assets.first(where: { ($0["name"] as? String)?.hasSuffix(".zip") == true }),
-              let s = zip["browser_download_url"] as? String, let url = URL(string: s) else { return nil }
-        return UpdateInfo(version: version, url: url)
+        guard newer(version, than: currentVersion) else { return .upToDate }
+        guard let zip = assets.first(where: { ($0["name"] as? String)?.hasSuffix(".zip") == true }),
+              let s = zip["browser_download_url"] as? String, let url = URL(string: s) else {
+            return .failed(L("发现 v\(version)，但安装包仍在构建中，请稍后再试", "Found v\(version), but the release archive is not ready yet"))
+        }
+        return .available(UpdateInfo(version: version, url: url))
     }
 
     /// 下载并准备好替换；成功后调用方应立即退出 App（脚本会等它退出后完成替换并重新打开）

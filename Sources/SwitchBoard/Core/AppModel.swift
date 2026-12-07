@@ -274,11 +274,14 @@ final class AppModel: ObservableObject {
     func checkUpdateManually() {
         say(L("正在检查更新…", "Checking for updates…"))
         Task {
-            if let u = await Updater.check() {
+            switch await Updater.checkDetailed() {
+            case .available(let u):
                 update = u
                 say(L("发现新版本 v\(u.version)，点击右上角「更新」即可升级", "New version v\(u.version) available. Click Update at the top right to upgrade"))
-            } else {
+            case .upToDate:
                 say(L("已是最新版本 v\(Updater.currentVersion)", "You are on the latest version (v\(Updater.currentVersion))"))
+            case .failed(let msg):
+                say(msg)
             }
         }
     }
