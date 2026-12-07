@@ -7,26 +7,13 @@ extension AccountStore {
         let t = (j["tokens"] as? [String: Any]) ?? j
         return (t["access_token"] is String) || (t["refresh_token"] is String)
             || (j["auth_status"] is String) || (j["unified_oauth_token"] is String)
-            || (j["source"] as? String == "desktop-app")
-    }
-
-    static func isDesktopAppOnly(_ s: String) -> Bool {
-        guard let j = (try? JSONSerialization.jsonObject(with: Data(s.utf8))) as? [String: Any] else { return false }
-        let t = (j["tokens"] as? [String: Any]) ?? j
-        return (j["source"] as? String == "desktop-app")
-            && !(t["access_token"] is String) && !(t["refresh_token"] is String)
     }
 
     static func addCurrentAntigravity(name: String, existing: [Account]) async throws -> Account {
         guard let cred = await AntigravityLive.readCredential(), AntigravityLive.identity(of: cred) != nil else {
-            throw AppError(L("当前没有检测到 Antigravity 登录会话，请先在 Antigravity 客户端或 agy CLI 中登录", "No Antigravity login session found. Please log in with Antigravity Desktop or agy CLI first"))
+            throw AppError(L("当前没有检测到 Antigravity CLI 登录会话，请先运行 agy 登录", "No Antigravity CLI login session found. Please run agy to log in first"))
         }
-        let acc = try await addAntigravity(name: name, cred: cred, existing: existing)
-        // 如果是从桌面端 state.vscdb 识别到的，顺手把当前桌面端认领给该账号
-        if AntigravityDesktop.installed, AntigravityDesktop.loadState().owner == nil {
-            try? AntigravityDesktop.bindCurrent(to: acc.id)
-        }
-        return acc
+        return try await addAntigravity(name: name, cred: cred, existing: existing)
     }
 
     static func addAntigravity(name: String, cred: String, existing: [Account]) async throws -> Account {
@@ -76,10 +63,6 @@ extension AccountStore {
         let synced = await syncLiveAntigravity(into: accounts)
         guard let cred = await secret(target), validAntigravityCred(cred) else {
             throw AppError(L("该账号的已存凭证丢失，请重新登录添加", "The saved credentials for this account are missing. Please log in and add it again"))
-        }
-        if isDesktopAppOnly(cred) {
-            try await AntigravityDesktop.switchOwner(to: target.id, forceLaunch: true)
-            return synced
         }
         try await AntigravityLive.writeCredential(cred, email: target.email)
         guard await AntigravityLive.identity()?.uuid == target.uuid else {

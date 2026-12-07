@@ -23,9 +23,6 @@ enum AntigravityService {
         let nested = json["tokens"] is [String: Any]
         var tokens = (json["tokens"] as? [String: Any]) ?? json
         guard var access = tokens["access_token"] as? String, !access.isEmpty else {
-            if json["source"] as? String == "desktop-app" {
-                return .failed(L("仅桌面端快照（登录 agy CLI 可查实时额度）", "Desktop snapshot only (log in to agy CLI for live quota)"))
-            }
             return .failed(L("读不到凭证", "Credentials unreadable"))
         }
 

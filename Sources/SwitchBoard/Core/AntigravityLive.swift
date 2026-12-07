@@ -143,75 +143,28 @@ enum AntigravityLive {
         return s
     }
 
-    static var appStorageFile: URL {
-        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("Antigravity/app_storage.json")
-    }
-
-    static var credentialScopeFile: URL {
-        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("Antigravity/credential-user-scope")
-    }
-
-    /// 从 Antigravity 2.0 桌面端（Electron）的 app_storage.json 读取当前登录用户名
-    static func readDesktopAppStorageCredential() -> String? {
-        guard let j = FileJSON.read(appStorageFile),
-              let rawUser = j["agy.onboarding.lastLoginUsername"] as? String else { return nil }
-        let user = rawUser.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !user.isEmpty else { return nil }
-        let scope = (try? String(contentsOf: credentialScopeFile, encoding: .utf8))?
-            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        var payload: [String: Any] = [
-            "source": "desktop-app",
-            "email": user,
-            "sub": scope.isEmpty ? "desktop:\(user)" : scope,
-        ]
-        if let tos = j["agy.onboarding.lastLoginIsGcpTos"] as? Bool, tos {
-            payload["plan"] = "Enterprise"
-        }
-        guard let d = try? JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys, .withoutEscapingSlashes]),
-              let s = String(data: d, encoding: .utf8) else { return nil }
-        return s
-    }
-
     // MARK: - 统一读取 / 写入
 
-    /// 同步读取本地文件侧的凭证（state.vscdb → ~/.gemini/oauth_creds.json → Antigravity 2.0 app_storage.json）
-    /// 只返回能解析出有效身份的来源，避免无效/非 JSON 内容覆盖已识别的账号。
+    /// 同步读取本地文件侧的凭证（state.vscdb → ~/.gemini/oauth_creds.json）
+    /// 只返回能解析出有效身份和 OAuth token 的来源。
     static func readFileCredential() -> String? {
         if let desktop = readDesktopCredential(), identity(of: desktop) != nil { return desktop }
         if let d = try? Data(contentsOf: oauthCredsFile), let s = String(data: d, encoding: .utf8), !s.isEmpty, identity(of: s) != nil {
             return s
         }
-        if let app = readDesktopAppStorageCredential(), identity(of: app) != nil { return app }
         return nil
     }
 
-    /// 读取当前生效的凭证原文（JSON 字符串）：state.vscdb → CLI 钥匙串 → CLI oauth_creds.json → Antigravity 2.0 app_storage.json
-    /// 每个来源都会先验证能否解析出有效身份，避免钥匙串里存在其他格式数据时把 app_storage.json 覆盖成 nil。
+    /// 读取当前生效的凭证原文（JSON 字符串）：state.vscdb → CLI 钥匙串 → CLI oauth_creds.json
     static func readCredential() async -> String? {
         if let desktop = readDesktopCredential(), identity(of: desktop) != nil {
             return desktop
         }
-        if let kc = await Keychain.read(service: keychainService, account: keychainAccount), !kc.isEmpty {
-            if identity(of: kc) != nil { return kc }
-            // 如果钥匙串里是有效 OAuth JSON 但缺 email，尝试用 app_storage.json 的用户名补全
-            if var j = (try? JSONSerialization.jsonObject(with: Data(kc.utf8))) as? [String: Any],
-               let appRaw = readDesktopAppStorageCredential(),
-               let appJ = (try? JSONSerialization.jsonObject(with: Data(appRaw.utf8))) as? [String: Any],
-               let email = appJ["email"] as? String, !email.isEmpty {
-                j["email"] = email
-                if let d = try? JSONSerialization.data(withJSONObject: j, options: [.sortedKeys, .withoutEscapingSlashes]),
-                   let merged = String(data: d, encoding: .utf8), identity(of: merged) != nil {
-                    return merged
-                }
-            }
+        if let kc = await Keychain.read(service: keychainService, account: keychainAccount), !kc.isEmpty, identity(of: kc) != nil {
+            return kc
         }
         if let d = try? Data(contentsOf: oauthCredsFile), let s = String(data: d, encoding: .utf8), !s.isEmpty, identity(of: s) != nil {
             return s
-        }
-        if let app = readDesktopAppStorageCredential(), identity(of: app) != nil {
-            return app
         }
         return nil
     }
@@ -274,7 +227,6 @@ enum AntigravityLive {
         let tokenObj = (j["tokens"] as? [String: Any]) ?? j
         let hasToken = (tokenObj["access_token"] is String) || (tokenObj["refresh_token"] is String)
             || (j["auth_status"] is String) || (j["unified_oauth_token"] is String)
-            || (j["source"] as? String == "desktop-app")
         guard hasToken else { return nil }
 
         var email = (j["email"] as? String) ?? (tokenObj["email"] as? String) ?? ""

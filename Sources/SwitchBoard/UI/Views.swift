@@ -837,7 +837,7 @@ struct EmptyState: View {
         case .codex:
             return L("先登录 Codex（ChatGPT 账号），这里会自动识别；也可以直接点下面的按钮登录", "Log in to Codex (ChatGPT account) first and it will be detected here, or use the button below to log in")
         case .antigravity:
-            return L("先在 Antigravity 客户端或 agy CLI 里登录，这里会自动识别并提示添加；也可以点下面按钮登录新账号", "Log in with Antigravity Desktop or agy CLI first; it will be detected here and offered for adding")
+            return L("先用 agy CLI 登录，这里会自动识别并提示添加；也可以点下面按钮启动 agy 登录，右键账号可绑定 Antigravity 桌面端", "Log in with agy CLI first to detect it here, or click below to launch agy. Right-click an account to bind Antigravity Desktop")
         }
     }
 }

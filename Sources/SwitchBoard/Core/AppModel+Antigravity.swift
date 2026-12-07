@@ -1,7 +1,24 @@
 import Foundation
 
+enum AntigravityCLI {
+    static func executable() async -> String? {
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        let candidates = [
+            "\(home)/.local/bin/agy",
+            "/opt/homebrew/bin/agy",
+            "/usr/local/bin/agy",
+            "\(home)/.gemini/antigravity/bin/agy",
+            "\(home)/.npm-global/bin/agy",
+        ]
+        if let hit = candidates.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) { return hit }
+        let r = await Shell.run("/bin/zsh", ["-lc", "command -v agy"], timeout: 6)
+        let path = r.out.trimmingCharacters(in: .whitespacesAndNewlines)
+        return r.code == 0 && !path.isEmpty ? path : nil
+    }
+}
+
 extension AppModel {
-    /// Antigravity 登录：在终端打开 `agy` 完成 OAuth 登录，完成后轮询检测新凭证并自动保存。
+    /// Antigravity 登录：先检查 agy 是否已安装，再在终端打开 `agy` 完成 OAuth 登录，完成后轮询检测新凭证并自动保存。
     func beginAntigravityLogin(expect: Account?) {
         route = .waitingLogin
         loginURL = nil
@@ -12,15 +29,17 @@ extension AppModel {
         loginTask?.cancel()
 
         let previousUUID = liveAntigravity?.uuid
-        let previousCred = expect == nil ? nil : (accounts.first { $0.id == expect?.id }.map(\.id))
-        _ = previousCred
-
-        Shell.openInTerminal("agy")
-        loginNote = L("已在终端启动 agy。请在终端/浏览器中完成 Google 登录，完成后 SwitchBoard 会自动识别并保存。",
-                      "Launched agy in Terminal. Complete the Google login there; SwitchBoard will detect and save it automatically.")
 
         loginTask = Task {
+            guard let exe = await AntigravityCLI.executable() else {
+                loginNote = L("没有找到 agy 命令行，请先安装 Antigravity CLI", "The agy command was not found. Please install Antigravity CLI first")
+                return
+            }
             let initialCred = await AntigravityLive.readCredential()
+            let escaped = exe.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
+            Shell.openInTerminal("'\(escaped)'")
+            loginNote = L("已在终端启动 agy。请在终端/浏览器中完成 Google 登录，完成后 SwitchBoard 会自动识别并保存。",
+                          "Launched agy in Terminal. Complete the Google login there; SwitchBoard will detect and save it automatically.")
             for _ in 0..<150 {   // 最长 5 分钟，每 2 秒检查一次
                 try? await Task.sleep(nanoseconds: 2_000_000_000)
                 if Task.isCancelled { return }
